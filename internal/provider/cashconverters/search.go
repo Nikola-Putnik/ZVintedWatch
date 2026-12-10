@@ -84,31 +84,67 @@ type image struct {
 }
 
 // searchResponse is the subset of the PrestaShop listing JSON used here.
+// Products are decoded one by one so that a single unexpected product cannot
+// break the whole search.
 type searchResponse struct {
-	Products []struct {
-		ID                 flexString `json:"id_product"`
-		Name               string     `json:"name"`
-		DescriptionShort   string     `json:"description_short"`
-		PriceAmount        float64    `json:"price_amount"`
-		RegularPriceAmount float64    `json:"regular_price_amount"`
-		HasDiscount        bool       `json:"has_discount"`
-		URL                string     `json:"url"`
-		CategoryName       string     `json:"category_name"`
-		Cover              *struct {
-			BySize map[string]image `json:"bySize"`
-			Large  *image           `json:"large"`
-		} `json:"cover"`
-	} `json:"products"`
+	Products []json.RawMessage `json:"products"`
 }
 
-// parseSearchResponse converts the JSON listing into listings.
+type product struct {
+	ID                 flexString `json:"id_product"`
+	Name               string     `json:"name"`
+	DescriptionShort   string     `json:"description_short"`
+	PriceAmount        float64    `json:"price_amount"`
+	RegularPriceAmount float64    `json:"regular_price_amount"`
+	HasDiscount        bool       `json:"has_discount"`
+	URL                string     `json:"url"`
+	CategoryName       string     `json:"category_name"`
+	// Cover is an object, or false for products without a photo.
+	Cover json.RawMessage `json:"cover"`
+}
+
+type cover struct {
+	BySize map[string]image `json:"bySize"`
+	Large  *image           `json:"large"`
+}
+
+// photoURL returns the large picture of a product cover, if any.
+func photoURL(raw json.RawMessage) string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return "" // false or null: no photo
+	}
+	var c cover
+	if json.Unmarshal(raw, &c) != nil {
+		return ""
+	}
+	if img, ok := c.BySize["large_default"]; ok && img.URL != "" {
+		return img.URL
+	}
+	if c.Large != nil {
+		return c.Large.URL
+	}
+	return ""
+}
+
+// parseSearchResponse converts the JSON listing into listings. Products that
+// cannot be decoded are skipped; the response is only rejected when it is
+// not a product list at all, or when no product could be decoded.
 func parseSearchResponse(body []byte) ([]model.Listing, error) {
 	var resp searchResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("decode cash converters search response: %w", err)
 	}
 	listings := make([]model.Listing, 0, len(resp.Products))
-	for _, it := range resp.Products {
+	var firstErr error
+	for _, raw := range resp.Products {
+		var it product
+		if err := json.Unmarshal(raw, &it); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
 		id := strings.TrimSpace(string(it.ID))
 		if id == "" || it.URL == "" {
 			continue
@@ -130,14 +166,11 @@ func parseSearchResponse(body []byte) ([]model.Listing, error) {
 			pct := math.Round((it.RegularPriceAmount - it.PriceAmount) / it.RegularPriceAmount * 100)
 			l.Condition = fmt.Sprintf("−%.0f%% (was %.2f €)", pct, it.RegularPriceAmount)
 		}
-		if c := it.Cover; c != nil {
-			if img, ok := c.BySize["large_default"]; ok && img.URL != "" {
-				l.PhotoURL = img.URL
-			} else if c.Large != nil {
-				l.PhotoURL = c.Large.URL
-			}
-		}
+		l.PhotoURL = photoURL(it.Cover)
 		listings = append(listings, l)
+	}
+	if len(listings) == 0 && firstErr != nil {
+		return nil, fmt.Errorf("decode cash converters products: %w", firstErr)
 	}
 	return listings, nil
 }

@@ -18,7 +18,8 @@ import (
 )
 
 // maxItemScan bounds how much of an item page is read while looking for the
-// description (the JSON-LD block usually sits within the first 150 KB).
+// description. Normally reading stops after the <head> (~20 KB); only the
+// fallback may need the whole page (~1.7 MB).
 const maxItemScan = 2 << 20
 
 // errNoDescription is returned when an item page holds no description.
@@ -46,7 +47,7 @@ func (p *Provider) FetchDescription(ctx context.Context, l model.Listing) (strin
 		Purpose: "item details",
 		Consume: func(r io.Reader) error {
 			var err error
-			desc, err = extractDescription(r)
+			desc, err = extractDescription(r, l.Title)
 			return err
 		},
 	})
@@ -68,23 +69,38 @@ func (p *Provider) FetchDescription(ctx context.Context, l model.Listing) (strin
 }
 
 var (
+	headClose    = []byte(`</head>`)
 	ldScriptOpen = []byte(`application/ld+json`)
 	scriptClose  = []byte(`</script>`)
 	ogDescFirst  = regexp.MustCompile(`<meta[^>]+property="og:description"[^>]+content="([^"]*)"`)
 	ogDescLast   = regexp.MustCompile(`<meta[^>]+content="([^"]*)"[^>]+property="og:description"`)
 )
 
-// extractDescription streams an item page and returns the description from
-// the JSON-LD Product block, falling back to the og:description meta tag
-// (which may be truncated) when no JSON-LD block is found.
-func extractDescription(r io.Reader) (string, error) {
-	buf := make([]byte, 0, 256<<10)
+// extractDescription streams an item page and returns the listing
+// description.
+//
+// The page <head> carries an og:description meta tag made of
+// "<title> - <full description>" (checked untruncated with descriptions of
+// 1,500+ characters): it is used as soon as the head is received, after
+// ~20 KB. The JSON-LD Product block is only a fallback, because Vinted puts
+// it anywhere between ~100 KB and the very end of the ~1.7 MB page.
+func extractDescription(r io.Reader, title string) (string, error) {
+	buf := make([]byte, 0, 64<<10)
 	chunk := make([]byte, 32<<10)
 	scanned := 0 // offset up to which complete JSON-LD blocks were checked
+	headDone := false
 	for len(buf) < maxItemScan {
 		n, err := r.Read(chunk)
 		buf = append(buf, chunk[:n]...)
 
+		if !headDone {
+			if end := bytes.Index(buf, headClose); end >= 0 {
+				headDone = true
+				if og, ok := ogDescription(buf[:end]); ok {
+					return stripTitle(og, title), nil
+				}
+			}
+		}
 		desc, next, found := findProductDescription(buf, scanned)
 		if found {
 			return desc, nil
@@ -98,14 +114,46 @@ func extractDescription(r io.Reader) (string, error) {
 			return "", err
 		}
 	}
-	if m := ogDescFirst.FindSubmatch(buf); m != nil {
-		return html.UnescapeString(string(m[1])), nil
-	}
-	if m := ogDescLast.FindSubmatch(buf); m != nil {
-		return html.UnescapeString(string(m[1])), nil
+	if og, ok := ogDescription(buf); ok {
+		return stripTitle(og, title), nil
 	}
 	return "", errNoDescription
 }
+
+// ogDescription returns the decoded og:description meta tag of b.
+func ogDescription(b []byte) (string, bool) {
+	m := ogDescFirst.FindSubmatch(b)
+	if m == nil {
+		m = ogDescLast.FindSubmatch(b)
+	}
+	if m == nil {
+		return "", false
+	}
+	return html.UnescapeString(string(m[1])), true
+}
+
+// stripTitle removes the "<title> - " prefix Vinted puts before the
+// description in og:description. A tag holding only the title means the
+// listing has no description.
+func stripTitle(og, title string) string {
+	og = strings.TrimSpace(og)
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return og
+	}
+	if strings.EqualFold(collapseSpaces(og), collapseSpaces(title)) {
+		return ""
+	}
+	if head, rest, ok := strings.Cut(og, " - "); ok && strings.EqualFold(collapseSpaces(head), collapseSpaces(title)) {
+		return strings.TrimSpace(rest)
+	}
+	if strings.HasPrefix(og, title+" - ") {
+		return strings.TrimSpace(og[len(title)+3:])
+	}
+	return og
+}
+
+func collapseSpaces(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // findProductDescription looks for complete JSON-LD blocks starting at
 // offset from. It returns the description of the first Product block, or the

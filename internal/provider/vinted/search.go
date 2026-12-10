@@ -1,6 +1,7 @@
 package vinted
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -78,8 +79,10 @@ var errSessionRejected = errors.New("vinted rejected the session even after rene
 	"run ZVintedWatch from a home connection or set a proxy for Vinted (Settings → Network)")
 
 // catalogResponse is the subset of the svc-catalogue/items response we use.
+// Items are decoded one by one so that a single unexpected item cannot break
+// the whole search.
 type catalogResponse struct {
-	Items []catalogItem `json:"items"`
+	Items []json.RawMessage `json:"items"`
 }
 
 type money struct {
@@ -98,20 +101,33 @@ type catalogItem struct {
 		FirstLine  string `json:"first_line"`
 		SecondLine string `json:"second_line"`
 	} `json:"item_box"`
-	Photo *struct {
-		URL         string `json:"url"`
-		FullSizeURL string `json:"full_size_url"`
-	} `json:"photo"`
+	// Photo is an object, or null/false when the listing has no photo.
+	Photo json.RawMessage `json:"photo"`
 }
 
-// parseCatalog converts the API response into listings.
+type photo struct {
+	URL         string `json:"url"`
+	FullSizeURL string `json:"full_size_url"`
+}
+
+// parseCatalog converts the API response into listings. Items that cannot be
+// decoded are skipped; the response is only rejected when it is not an item
+// list at all, or when no item could be decoded.
 func parseCatalog(body []byte, domain string) ([]model.Listing, error) {
 	var resp catalogResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("decode vinted search response: %w", err)
 	}
 	listings := make([]model.Listing, 0, len(resp.Items))
-	for _, it := range resp.Items {
+	var firstErr error
+	for _, raw := range resp.Items {
+		var it catalogItem
+		if err := json.Unmarshal(raw, &it); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
 		if it.ID == 0 {
 			continue
 		}
@@ -130,13 +146,19 @@ func parseCatalog(body []byte, domain string) ([]model.Listing, error) {
 			l.Brand = b
 		}
 		l.Size, l.Condition = splitSecondLine(it.ItemBox.SecondLine)
-		if it.Photo != nil {
-			l.PhotoURL = it.Photo.URL
-			if l.PhotoURL == "" {
-				l.PhotoURL = it.Photo.FullSizeURL
+		if p := bytes.TrimSpace(it.Photo); len(p) > 0 && p[0] == '{' {
+			var ph photo
+			if json.Unmarshal(p, &ph) == nil {
+				l.PhotoURL = ph.URL
+				if l.PhotoURL == "" {
+					l.PhotoURL = ph.FullSizeURL
+				}
 			}
 		}
 		listings = append(listings, l)
+	}
+	if len(listings) == 0 && firstErr != nil {
+		return nil, fmt.Errorf("decode vinted items: %w", firstErr)
 	}
 	return listings, nil
 }

@@ -11,7 +11,7 @@ them lives in this package.
 |---|---|---|
 | Session | `HEAD https://www.vinted.<tld>/` | Vinted sets an anonymous session in cookies: `access_token_web` (a JWT) and `anon_id`. A HEAD request is enough and downloads nothing. The session is reused until the JWT is about to expire or a request is refused (401/403), then renewed once. Sessions last about 24 hours; a new session that is already expired by the local clock is reported as a clock problem. |
 | Search | `GET https://api.vinted.<tld>/svc-catalogue/items?…&order=newest_first&page=1&per_page=48` | Headers: `Authorization: Bearer <access_token_web>`, `x-anon-id: <anon_id>`, plus the headers of a cross-site XHR from `www.vinted.<tld>`. |
-| Description | `GET https://www.vinted.<tld>/items/<id>-<slug>` | The HTML page contains a JSON-LD `Product` block with the full description. The body is streamed and reading stops as soon as the block is complete (≈100 KB of ≈2 MB). Fallback: the `og:description` meta tag (may be truncated). |
+| Description | `GET https://www.vinted.<tld>/items/<id>-<slug>` | The page `<head>` holds an `og:description` meta tag made of `<title> - <full description>` (checked untruncated up to 1,550 characters). The body is streamed and reading stops right after the head (≈30 KB of ≈1.7 MB); the title prefix is removed. Fallback: the JSON-LD `Product` block, whose position varies from one request to the next (≈100 KB to the very end of the page). |
 
 Since September 2026 the former endpoint `www.vinted.<tld>/api/v2/catalog/items` answers
 `{"code":104}`, and `/api/v2/items/<id>/details` is protected by DataDome; neither is used.

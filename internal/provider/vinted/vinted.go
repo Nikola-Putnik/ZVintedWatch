@@ -8,9 +8,11 @@
 //  2. Search: GET https://api.vinted.<tld>/svc-catalogue/items with the token
 //     as a Bearer header. Results contain title, price, brand, size,
 //     condition and photo, but not the description.
-//  3. Description: the item web page embeds a JSON-LD "Product" block holding
-//     the full description. The page is streamed and reading stops as soon as
-//     the block is found (roughly the first 150 KB of a ~2 MB page).
+//  3. Description: the <head> of the item web page holds an og:description
+//     meta tag ("<title> - <full description>"). The page is streamed and
+//     reading stops right after the head (~30 KB of a ~1.7 MB page). The
+//     JSON-LD "Product" block is the fallback; its position in the page varies
+//     from one request to the next (~100 KB to the very end).
 //
 // Vinted changes its private API from time to time. Endpoints, parameter
 // names and response fields are isolated in this package; see

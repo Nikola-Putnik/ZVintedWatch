@@ -155,6 +155,26 @@ func TestParseSearchResponse(t *testing.T) {
 	}
 }
 
+func TestParseSearchResponseIsTolerant(t *testing.T) {
+	// A product without a photo ("cover": false, seen live) and a malformed
+	// product must not break the search.
+	body := `{"products": [
+	  {"id_product": "3", "name": "No photo", "price_amount": 10, "url": "https://x.test/3", "cover": false},
+	  {"id_product": "2", "name": "Broken", "price_amount": {"oops": true}, "url": "https://x.test/2"},
+	  {"id_product": "1", "name": "Null cover", "price_amount": 5, "url": "https://x.test/1", "cover": null}
+	]}`
+	got, err := parseSearchResponse([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "3" || got[0].PhotoURL != "" || got[1].ID != "1" {
+		t.Fatalf("unexpected listings %+v", got)
+	}
+	if _, err := parseSearchResponse([]byte(`{"products": [{"id_product": "1", "price_amount": {"x": 1}}]}`)); err == nil {
+		t.Fatal("a response where no product can be decoded must be an error")
+	}
+}
+
 const productPage = `<!DOCTYPE html><html><head><title>Item</title></head><body>
 <div>` + "%s" + `</div>
 <div class="product-shop" style="margin-top: 20px">

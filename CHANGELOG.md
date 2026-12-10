@@ -16,6 +16,11 @@ All notable changes to this project are documented in this file. The format is b
   explains that the IP address is probably refused (common with seedboxes and VPS).
 - Vinted: a session that is already expired according to the local clock is reported as a clock
   problem instead of being renewed at every refresh.
+- Cash Converters: a search failed entirely as soon as its results contained a product without a
+  photo. Products without a photo are now accepted, and a single unreadable product (on either
+  site) is skipped instead of failing the whole search.
+- Vinted: reading a description downloaded up to 1.6 MB because Vinted moves the description
+  block around in its pages. The description is now read from the page head: about 30 KB.
 
 ## [0.2.0] - 2026-11-23
 

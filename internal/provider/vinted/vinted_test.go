@@ -165,40 +165,100 @@ func TestParseCatalog(t *testing.T) {
 	}
 }
 
+func TestParseCatalogIsTolerant(t *testing.T) {
+	body := `{"items": [
+	  {"id": 3, "title": "No photo", "url": "/items/3", "price": {"amount": "1", "currency_code": "EUR"}, "photo": false},
+	  {"id": 2, "title": "Broken", "price": "not an object"},
+	  {"id": 1, "title": "Null photo", "url": "/items/1", "price": {"amount": "2", "currency_code": "EUR"}, "photo": null}
+	]}`
+	got, err := parseCatalog([]byte(body), "vinted.fr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != "3" || got[0].PhotoURL != "" || got[1].ID != "1" {
+		t.Fatalf("unexpected listings %+v", got)
+	}
+	if _, err := parseCatalog([]byte(`{"items": [{"id": "x"}]}`), "vinted.fr"); err == nil {
+		t.Fatal("a response where no item can be decoded must be an error")
+	}
+}
+
+// itemPageFixture is a synthetic item page: the og:description meta tag
+// ("<title> - <description>") in the head, then a large body (%s) and the
+// JSON-LD Product block, which Vinted may put anywhere in the page.
 const itemPageFixture = `<!DOCTYPE html><html><head>
-<meta property="og:description" content="Short &amp; truncated…">
+<meta property="og:description" content="Hoodie - Full description
+with &quot;quotes&quot; &amp; accents: éàü">
 </head><body>
 <script type="application/ld+json">{"@type":"BreadcrumbList","itemListElement":[]}</script>
 <div>` + "%s" + `</div>
 <script type="application/ld+json">{"@type":"Product","name":"Hoodie","description":"Full description\nwith \"quotes\" & accents: éàü"}</script>
 </body></html>`
 
-func TestExtractDescriptionFromJSONLD(t *testing.T) {
-	page := fmt.Sprintf(itemPageFixture, strings.Repeat("x", 100_000))
-	// OneByteReader stresses the incremental parsing across chunk boundaries.
+const wantDescription = "Full description\nwith \"quotes\" & accents: éàü"
+
+// countingReader counts the bytes read from r.
+type countingReader struct {
+	r io.Reader
+	n int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += n
+	return n, err
+}
+
+func TestExtractDescriptionReadsOnlyTheHead(t *testing.T) {
+	page := fmt.Sprintf(itemPageFixture, strings.Repeat("x", 1_600_000))
 	for name, r := range map[string]io.Reader{
 		"whole":    strings.NewReader(page),
 		"one byte": iotest.OneByteReader(strings.NewReader(page)),
 		"half":     iotest.HalfReader(strings.NewReader(page)),
 	} {
-		got, err := extractDescription(r)
+		cr := &countingReader{r: r}
+		got, err := extractDescription(cr, "Hoodie")
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if want := "Full description\nwith \"quotes\" & accents: éàü"; got != want {
-			t.Fatalf("%s: got %q want %q", name, got, want)
+		if got != wantDescription {
+			t.Fatalf("%s: got %q want %q", name, got, wantDescription)
+		}
+		if cr.n > 64<<10 {
+			t.Fatalf("%s: read %d bytes; reading must stop after the head", name, cr.n)
 		}
 	}
 }
 
-func TestExtractDescriptionFallsBackToOpenGraph(t *testing.T) {
-	page := `<html><head><meta property="og:description" content="Short &amp; sweet"></head><body></body></html>`
-	got, err := extractDescription(strings.NewReader(page))
-	if err != nil || got != "Short & sweet" {
-		t.Fatalf("got %q, %v", got, err)
+func TestExtractDescriptionFallsBackToJSONLD(t *testing.T) {
+	page := strings.Replace(fmt.Sprintf(itemPageFixture, strings.Repeat("x", 100_000)), `property="og:description"`, `property="og:title"`, 1)
+	for name, r := range map[string]io.Reader{
+		"whole":    strings.NewReader(page),
+		"one byte": iotest.OneByteReader(strings.NewReader(page)),
+	} {
+		got, err := extractDescription(r, "Hoodie")
+		if err != nil || got != wantDescription {
+			t.Fatalf("%s: got %q, %v", name, got, err)
+		}
 	}
-	if _, err := extractDescription(strings.NewReader("<html></html>")); !errors.Is(err, errNoDescription) {
+	if _, err := extractDescription(strings.NewReader("<html><head></head></html>"), ""); !errors.Is(err, errNoDescription) {
 		t.Fatalf("expected errNoDescription, got %v", err)
+	}
+}
+
+func TestStripTitle(t *testing.T) {
+	cases := []struct{ og, title, want string }{
+		{"Hoodie - Size M, worn twice", "Hoodie", "Size M, worn twice"},
+		{"Call of Duty - Modern Warfare III - Sealed", "Call of Duty - Modern Warfare III", "Sealed"},
+		{"jeu  xbox ONE - Bon état", "Jeu xbox one", "Bon état"},
+		{"Hoodie", "Hoodie", ""},
+		{"Some text - with a dash", "Other title", "Some text - with a dash"},
+		{"No title known", "", "No title known"},
+	}
+	for _, tc := range cases {
+		if got := stripTitle(tc.og, tc.title); got != tc.want {
+			t.Errorf("stripTitle(%q, %q) = %q, want %q", tc.og, tc.title, got, tc.want)
+		}
 	}
 }
 
@@ -369,11 +429,14 @@ func TestExpiredSessionIsReported(t *testing.T) {
 func TestFetchDescription(t *testing.T) {
 	fake := &fakeVinted{}
 	p := newFakeProvider(t, fake)
-	desc, err := p.FetchDescription(context.Background(), model.Listing{URL: "https://www.vinted.fr/items/1-x"})
+	desc, err := p.FetchDescription(context.Background(), model.Listing{URL: "https://www.vinted.fr/items/1-x", Title: "Hoodie"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(desc, "Full description") {
+	if desc != wantDescription {
 		t.Fatalf("unexpected description %q", desc)
+	}
+	if len(fake.requests) != 1 {
+		t.Fatalf("a description costs exactly one request, got %v", fake.requests)
 	}
 }

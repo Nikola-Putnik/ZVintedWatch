@@ -88,8 +88,8 @@ refreshes (up to three times) instead of being lost.
 Marketplaces protect themselves against automated traffic. ZVintedWatch combines several measures
 to stay polite and look like a regular visitor:
 
-- **Fewer requests**: shared searches, lazy and partial description reads (the item page is read
-  only until the description is found — about 100 KB instead of 2 MB), previews that reuse recent
+- **Fewer requests**: shared searches, lazy and partial description reads (on Vinted only the
+  head of the item page is read — about 30 KB instead of 1.7 MB), previews that reuse recent
   results.
 - **Pacing**: one request at a time per lane, with a minimum gap and random jitter between them;
   random refresh intervals.
