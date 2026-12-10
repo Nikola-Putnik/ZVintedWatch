@@ -100,8 +100,13 @@ ssh -L 8080:127.0.0.1:18080 user@your-seedbox
 ```
 
 > **Datacenter IPs:** seedboxes and VPSs use datacenter IP addresses, which marketplaces block more
-> easily than home connections. If you see repeated “refused (HTTP 403)” pauses in the activity
-> console, run ZVintedWatch at home or add a residential proxy.
+> easily than home connections. If the activity console shows repeated pauses such as
+> “refused (HTTP 403)” or “session rejected even after renewal (HTTP 401)”, that site refuses the
+> server's IP address: run ZVintedWatch at home, or set a residential proxy **for that site only**
+> (*Settings → Network*); the other sites keep their direct connection. To check quickly from the
+> server: `./zvintedwatch debug search "mac mini" -provider vinted -domain vinted.be`.
+>
+> Also make sure the server's clock is right (`date`): Vinted sessions are checked against it.
 
 ## Keep it at home, send requests from elsewhere
 

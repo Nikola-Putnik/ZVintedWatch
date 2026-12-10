@@ -9,7 +9,7 @@ them lives in this package.
 
 | Step | Request | Notes |
 |---|---|---|
-| Session | `HEAD https://www.vinted.<tld>/` | Vinted sets an anonymous session in cookies: `access_token_web` (a JWT) and `anon_id`. A HEAD request is enough and downloads nothing. The session is reused until the JWT is about to expire or a request is refused (401/403), then renewed once. |
+| Session | `HEAD https://www.vinted.<tld>/` | Vinted sets an anonymous session in cookies: `access_token_web` (a JWT) and `anon_id`. A HEAD request is enough and downloads nothing. The session is reused until the JWT is about to expire or a request is refused (401/403), then renewed once. Sessions last about 24 hours; a new session that is already expired by the local clock is reported as a clock problem. |
 | Search | `GET https://api.vinted.<tld>/svc-catalogue/items?…&order=newest_first&page=1&per_page=48` | Headers: `Authorization: Bearer <access_token_web>`, `x-anon-id: <anon_id>`, plus the headers of a cross-site XHR from `www.vinted.<tld>`. |
 | Description | `GET https://www.vinted.<tld>/items/<id>-<slug>` | The HTML page contains a JSON-LD `Product` block with the full description. The body is streamed and reading stops as soon as the block is complete (≈100 KB of ≈2 MB). Fallback: the `og:description` meta tag (may be truncated). |
 
@@ -64,8 +64,10 @@ id already seen by the search is not treated as new.
 
 The search API is behind Cloudflare and item pages behind DataDome. Plain HTTP clients are often
 refused, especially from datacenter IP addresses. The module relies on `internal/httpx` (Chrome
-TLS fingerprint, consistent headers, pacing, cooldowns). A 403 that persists after renewing the
-session puts the lane in cooldown.
+TLS fingerprint, consistent headers, pacing, cooldowns). A 403 or a 401 that persists after
+renewing the session puts the lane in cooldown (2, 5, 15, 30 then 60 minutes) instead of retrying
+at every refresh. A persistent 401 with a fresh session has been observed from a seedbox while the
+same version worked from a home connection: Vinted refuses some datacenter IP addresses this way.
 
 ## When Vinted changes something
 

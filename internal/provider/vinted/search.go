@@ -3,6 +3,7 @@ package vinted
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -57,6 +58,11 @@ func (p *Provider) Search(ctx context.Context, q provider.Query) ([]model.Listin
 		case resp.Status == 403:
 			lease.Block("search refused (HTTP 403)", 0)
 			return nil, fmt.Errorf("vinted refused the search (HTTP 403)")
+		case resp.Status == 401:
+			// Still refused with a brand-new session: retrying at every refresh
+			// would only hurt the reputation of the IP address, so back off.
+			lease.Block("session rejected even after renewal (HTTP 401)", 0)
+			return nil, errSessionRejected
 		case resp.Status == 429:
 			return nil, fmt.Errorf("vinted rate limit reached (HTTP 429)")
 		default:
@@ -64,6 +70,12 @@ func (p *Provider) Search(ctx context.Context, q provider.Query) ([]model.Listin
 		}
 	}
 }
+
+// errSessionRejected explains a 401 that persists after the session was
+// renewed. In practice Vinted does this to IP addresses it distrusts.
+var errSessionRejected = errors.New("vinted rejected the session even after renewing it (HTTP 401): " +
+	"Vinted probably refuses this IP address. Datacenter IPs (seedboxes, VPS) are often refused; " +
+	"run ZVintedWatch from a home connection or set a proxy for Vinted (Settings → Network)")
 
 // catalogResponse is the subset of the svc-catalogue/items response we use.
 type catalogResponse struct {

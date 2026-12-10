@@ -6,6 +6,17 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Fixed
+
+- Alerts refreshed less often than every 30 minutes never notified anything: every refresh was
+  treated as the first one after a downtime and only recorded a new baseline. The downtime
+  threshold now takes the refresh interval into account (at least twice the longest interval).
+- Vinted: when a brand-new session is still rejected (HTTP 401), Vinted is paused with an
+  increasing delay instead of sending four requests at every refresh, and the activity console
+  explains that the IP address is probably refused (common with seedboxes and VPS).
+- Vinted: a session that is already expired according to the local clock is reported as a clock
+  problem instead of being renewed at every refresh.
+
 ## [0.2.0] - 2026-11-23
 
 ### Added

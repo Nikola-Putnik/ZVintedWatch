@@ -52,6 +52,14 @@ func (p *Provider) ensureSession(ctx context.Context, lease *httpx.Lease, domain
 	if s.token == "" {
 		return session{}, fmt.Errorf("vinted did not return a session token")
 	}
+	if now := time.Now(); tokenExpired(s.token, now) {
+		// Sessions last about a day, so a new one that is already expired
+		// means this machine's clock is wrong (or Vinted issued an unusable
+		// session). Retrying at every refresh would not help: back off.
+		lease.Block("unusable session (already expired)", 0)
+		return session{}, fmt.Errorf("vinted returned a session that is already expired according to this "+
+			"machine's clock (%s UTC): check the system date and time", now.UTC().Format("2006-01-02 15:04"))
+	}
 	return s, nil
 }
 

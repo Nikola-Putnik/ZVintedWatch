@@ -54,9 +54,10 @@ contribute, or simply understand why it behaves the way it does.
    on Vinted). One request, whatever the number of alerts.
 4. **Filtering.** Promoted listings are dropped. Every listing id is recorded as *seen* for this
    search; ids never seen before are candidates.
-5. **Baseline.** The first refresh of a search — or the first after a pause of more than
-   30 minutes — only records what is there. Old listings are therefore never reported when you
-   create an alert or restart the program.
+5. **Baseline.** The first refresh of a search — or the first after a pause longer than both
+   30 minutes and twice the search's longest refresh interval — only records what is there. Old
+   listings are therefore never reported when you create an alert or restart the program, while
+   searches refreshed slowly on purpose (e.g. every hour) still notify normally.
 6. **Bumped listings.** On Vinted, listing ids grow with time. A candidate whose id is far below the
    newest id already seen is an old listing pushed back to the top (paid “bump”, relisting): it is
    ignored.
@@ -95,8 +96,9 @@ to stay polite and look like a regular visitor:
 - **Real browser fingerprint**: requests use the TLS and HTTP/2 fingerprint of Chrome
   (via [tls-client](https://github.com/bogdanfinn/tls-client)) with matching headers and header
   order, and each lane keeps its own cookie session, created once and renewed only when needed.
-- **Backing off**: when a site answers “too many requests” (HTTP 429) or refuses access
-  (HTTP 403), the lane pauses for 2 minutes, then 5, 15, 30 and 60 minutes if it happens again.
+- **Backing off**: when a site answers “too many requests” (HTTP 429), refuses access
+  (HTTP 403), or keeps rejecting a brand-new session (HTTP 401 on Vinted), the lane pauses for
+  2 minutes, then 5, 15, 30 and 60 minutes if it happens again.
   Searches resume automatically; the site page shows the pause and offers a *Resume now* button.
 - **Proxies**: optional, each with its own pace and session.
 

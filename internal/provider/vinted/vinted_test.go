@@ -222,6 +222,7 @@ func TestTokenExpired(t *testing.T) {
 // fakeVinted simulates the session, search and item endpoints.
 type fakeVinted struct {
 	mu          sync.Mutex
+	token       string // session token handed out (default "tok")
 	hasSession  bool
 	searchCodes []int // status codes returned by successive searches
 	requests    []string
@@ -240,7 +241,7 @@ func (f *fakeVinted) Do(_ context.Context, req *httpx.Request) (*httpx.Response,
 		if len(f.searchCodes) > 0 {
 			code, f.searchCodes = f.searchCodes[0], f.searchCodes[1:]
 		}
-		if !hasHeader(req, "authorization", "Bearer tok") {
+		if !hasHeader(req, "authorization", "Bearer "+f.tokenValue()) {
 			code = 401
 		}
 		return &httpx.Response{Status: code, Header: http.Header{}, Body: []byte(catalogFixture)}, nil
@@ -258,7 +259,14 @@ func (f *fakeVinted) Cookies(string) []httpx.Cookie {
 	if !f.hasSession {
 		return nil
 	}
-	return []httpx.Cookie{{Name: "access_token_web", Value: "tok"}, {Name: "anon_id", Value: "anon"}}
+	return []httpx.Cookie{{Name: "access_token_web", Value: f.tokenValue()}, {Name: "anon_id", Value: "anon"}}
+}
+
+func (f *fakeVinted) tokenValue() string {
+	if f.token == "" {
+		return "tok"
+	}
+	return f.token
 }
 
 func (f *fakeVinted) Close() {}
@@ -322,6 +330,39 @@ func TestSearchBlockedPutsLaneInCooldown(t *testing.T) {
 	var cool *httpx.CooldownError
 	if !errors.As(err, &cool) {
 		t.Fatalf("expected cooldown, got %v", err)
+	}
+}
+
+func TestPersistent401BacksOff(t *testing.T) {
+	fake := &fakeVinted{searchCodes: []int{401, 401}}
+	p := newFakeProvider(t, fake)
+	q, _ := p.ParseSearch(provider.SearchInput{Text: "ps5", Domain: "vinted.fr"})
+	_, err := p.Search(context.Background(), q)
+	if !errors.Is(err, errSessionRejected) {
+		t.Fatalf("expected errSessionRejected, got %v", err)
+	}
+	requests := len(fake.requests)
+	var cool *httpx.CooldownError
+	if _, err := p.Search(context.Background(), q); !errors.As(err, &cool) {
+		t.Fatalf("a persistent 401 must pause Vinted, got %v", err)
+	}
+	if len(fake.requests) != requests {
+		t.Fatal("no request may be sent while cooling down")
+	}
+}
+
+func TestExpiredSessionIsReported(t *testing.T) {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"exp":%d}`, time.Now().Add(-time.Hour).Unix())))
+	fake := &fakeVinted{token: "header." + payload + ".signature"}
+	p := newFakeProvider(t, fake)
+	q, _ := p.ParseSearch(provider.SearchInput{Text: "ps5", Domain: "vinted.fr"})
+	_, err := p.Search(context.Background(), q)
+	if err == nil || !strings.Contains(err.Error(), "clock") {
+		t.Fatalf("expected a clock hint, got %v", err)
+	}
+	var cool *httpx.CooldownError
+	if _, err := p.Search(context.Background(), q); !errors.As(err, &cool) {
+		t.Fatalf("an unusable session must pause Vinted, got %v", err)
 	}
 }
 
