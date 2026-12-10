@@ -331,6 +331,51 @@ func TestReseedAfterLongPause(t *testing.T) {
 	}
 }
 
+// Regression test: a search refreshed every hour used to record a new baseline
+// at every refresh (the downtime threshold was a fixed 30 minutes), so its
+// alerts could never notify anything.
+func TestSlowSearchesStillNotify(t *testing.T) {
+	f := newFixture(t)
+	f.addAlert(model.Alert{Name: "Hourly", SearchInput: "lego", IntervalMinSec: 3600, IntervalMaxSec: 3600,
+		DestinationIDs: []int64{1}})
+	f.fake.results = [][]model.Listing{
+		{listing("1", "Lego", 1)},
+		{listing("2", "Lego 2", 1)},
+		{listing("3", "Lego 3", 1)},
+	}
+	f.poll() // baseline
+
+	setLastSuccess := func(ago time.Duration) {
+		f.eng.mu.Lock()
+		for _, j := range f.eng.jobs {
+			j.lastSuccess = time.Now().Add(-ago)
+		}
+		f.eng.mu.Unlock()
+	}
+
+	setLastSuccess(time.Hour) // one regular interval later
+	f.poll()
+	if len(f.notif.sent) != 1 || f.notif.sent[0].Listing.ID != "2" {
+		t.Fatalf("an hourly search must notify new listings, got %+v", f.notif.sent)
+	}
+
+	setLastSuccess(3 * time.Hour) // more than twice the interval: real downtime
+	f.poll()
+	if len(f.notif.sent) != 1 {
+		t.Fatal("after a long downtime the search must record a new baseline instead of notifying")
+	}
+}
+
+func TestReseedThreshold(t *testing.T) {
+	e := New(nil, provider.NewRegistry(), nil, nil, Options{})
+	if got := e.reseedThreshold(time.Minute); got != 30*time.Minute {
+		t.Fatalf("fast searches keep the 30 min threshold, got %v", got)
+	}
+	if got := e.reseedThreshold(2 * time.Hour); got != 4*time.Hour {
+		t.Fatalf("slow searches use twice their interval, got %v", got)
+	}
+}
+
 func TestReloadKeepsStateAndDropsUnusedSearches(t *testing.T) {
 	f := newFixture(t)
 	a := f.addAlert(model.Alert{Name: "A", SearchInput: "lego"})

@@ -54,7 +54,8 @@ type Notifier interface {
 // Options tune the engine. Zero values select the defaults.
 type Options struct {
 	// ReseedAfter is how long a search may stay unpolled before its next poll
-	// is treated as a seed (default 30 minutes).
+	// is treated as a seed (default 30 minutes). Searches refreshed less often
+	// use twice their maximum interval instead (see reseedThreshold).
 	ReseedAfter time.Duration
 	// MaxDescriptionAttempts bounds how many polls retry a listing whose
 	// description could not be fetched (default 3).
@@ -283,6 +284,15 @@ func mergeIntervals(alerts []*compiledAlert, floorSec int) (time.Duration, time.
 	return time.Duration(minSec) * time.Second, time.Duration(maxSec) * time.Second
 }
 
+// reseedThreshold is how long a search may go without a successful refresh
+// before its next refresh only records a new baseline (so that a long
+// downtime does not flood the chats). It is never shorter than twice the
+// search's longest interval: a search refreshed every hour must not start
+// from a new baseline at every refresh, which would prevent any alert.
+func (e *Engine) reseedThreshold(maxDelay time.Duration) time.Duration {
+	return max(e.opts.ReseedAfter, 2*maxDelay)
+}
+
 func randomDelay(lo, hi time.Duration) time.Duration {
 	if hi <= lo {
 		return lo
@@ -374,7 +384,7 @@ func (e *Engine) runJob(ctx context.Context, j *job) {
 	e.mu.Lock()
 	p, q, searchID := j.provider, j.query, j.searchID
 	alerts := j.alerts
-	st := pollState{seeded: j.seeded, watermark: j.watermark, lastSuccess: j.lastSuccess}
+	st := pollState{seeded: j.seeded, watermark: j.watermark, lastSuccess: j.lastSuccess, maxDelay: j.maxDelay}
 	lastSuccess := j.lastSuccess
 	pending := j.pending
 	j.pending = nil
@@ -422,6 +432,7 @@ type pollState struct {
 	seeded      bool
 	watermark   int64
 	lastSuccess time.Time
+	maxDelay    time.Duration // longest scheduled delay between two refreshes
 }
 
 type pollOutcome struct {
@@ -473,7 +484,7 @@ func (e *Engine) poll(ctx context.Context, p provider.Provider, q provider.Query
 		return pollOutcome{status: "error", errText: err.Error(), err: err}
 	}
 
-	reseed := !st.lastSuccess.IsZero() && now.Sub(st.lastSuccess) > e.opts.ReseedAfter
+	reseed := !st.lastSuccess.IsZero() && now.Sub(st.lastSuccess) > e.reseedThreshold(st.maxDelay)
 	if !st.seeded || reseed {
 		reason := "first refresh"
 		if reseed && st.seeded {
